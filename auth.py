@@ -18,6 +18,7 @@ def main():
 
     username = cfg.get("username")
     password = cfg.get("password")
+    china_mainland = cfg.get("china_mainland", False)
     cookie_dir = os.path.expanduser(
         cfg.get("cookie_dir", "~/.config/icloud-linux/cookies")
     )
@@ -27,7 +28,11 @@ def main():
         print("Missing username/password in config", file=sys.stderr)
         sys.exit(1)
 
-    api = PyiCloudService(username, password, cookie_directory=cookie_dir)
+    api = PyiCloudService(
+        username, password,
+        cookie_directory=cookie_dir,
+        china_mainland=china_mainland,
+    )
 
     if api.requires_2fa:
         print("2FA required. Enter code from your Apple device.")

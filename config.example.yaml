@@ -5,6 +5,9 @@
 username: "your_apple_id@example.com"
 password: "your_apple_id_password"
 
+# Set to true if your Apple ID region is China mainland (uses icloud.com.cn endpoints)
+china_mainland: false
+
 # Cache directory
 cache_dir: "~/.cache/icloud-linux"
 

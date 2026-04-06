@@ -2,3 +2,9 @@
 sample-*.py
 samples/
 __pycache__/
+.venv/
+
+# Sensitive data - NEVER commit these
+config.yaml
+*.sqlite3
+cookies/

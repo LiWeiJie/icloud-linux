@@ -27,9 +27,13 @@ from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
     PyiCloud2SARequiredException,
     PyiCloudAPIResponseException,
-    PyiCloudAuthRequiredException,
     PyiCloudFailedLoginException,
 )
+
+try:
+    from pyicloud.exceptions import PyiCloudAuthRequiredException
+except ImportError:
+    PyiCloudAuthRequiredException = PyiCloudFailedLoginException
 from pyicloud.services.drive import DriveNode
 
 
@@ -1437,7 +1441,7 @@ class ICloudFS(Fuse):
         if self.sync_engine is not None:
             self.sync_engine.shutdown()
 
-    def init_icloud(self, username, password, cache_dir, cookie_dir=None):
+    def init_icloud(self, username, password, cache_dir, cookie_dir=None, china_mainland=False):
         self.username = username
         self.password = password
         self.cache_dir = cache_dir
@@ -1446,7 +1450,11 @@ class ICloudFS(Fuse):
             os.makedirs(cookie_dir, exist_ok=True)
 
         try:
-            self.api = PyiCloudService(username, password, cookie_directory=cookie_dir)
+            self.api = PyiCloudService(
+                username, password,
+                cookie_directory=cookie_dir,
+                china_mainland=china_mainland,
+            )
             if self.api.requires_2fa:
                 if sys.stdin.isatty():
                     print("Two-factor authentication required.")
@@ -1885,8 +1893,9 @@ iCloud Linux: Mount iCloud Drive as a FUSE filesystem
     upload_interval_seconds = int(config.get("upload_interval_seconds", 30))
     remote_refresh_interval_seconds = int(config.get("remote_refresh_interval_seconds", 300))
     warmup_workers = int(config.get("warmup_workers", 1))
+    china_mainland = bool(config.get("china_mainland", False))
 
-    fs.init_icloud(username, password, cache_dir, cookie_dir)
+    fs.init_icloud(username, password, cache_dir, cookie_dir, china_mainland=china_mainland)
     fs.init_local_cache(
         cache_dir,
         warmup_mode,
