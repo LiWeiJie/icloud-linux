@@ -321,3 +321,288 @@ class SyncEngineStartupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SyncPathsFilterTests(unittest.TestCase):
+    """Tests for _should_crawl_path and _is_writable_path with sync_paths."""
+
+    def _make_engine(self, sync_paths=None):
+        root = tempfile.mkdtemp(prefix="icloud-linux-test-")
+        mirror = LocalMirror(root)
+        state = SyncState(os.path.join(root, "state.sqlite3"))
+        api = Mock()
+        api.drive.root = Mock()
+        engine = ICloudSyncEngine(api, mirror, state, Mock(), sync_paths=sync_paths)
+        self._root = root
+        self._mirror = mirror
+        self._state = state
+        return engine
+
+    def tearDown(self):
+        if hasattr(self, "_root"):
+            shutil.rmtree(self._root)
+
+    # _should_crawl_path tests
+
+    def test_should_crawl_none_syncs_everything(self):
+        engine = self._make_engine(sync_paths=None)
+        self.assertTrue(engine._should_crawl_path("/Documents"))
+        self.assertTrue(engine._should_crawl_path("/Desktop/file.txt"))
+
+    def test_should_crawl_exact_match(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertTrue(engine._should_crawl_path("/Documents/obsidian/wli5"))
+
+    def test_should_crawl_ancestor_of_sync_path(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertTrue(engine._should_crawl_path("/Documents"))
+        self.assertTrue(engine._should_crawl_path("/Documents/obsidian"))
+
+    def test_should_crawl_descendant_of_sync_path(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertTrue(engine._should_crawl_path("/Documents/obsidian/wli5/notes.md"))
+        self.assertTrue(engine._should_crawl_path("/Documents/obsidian/wli5/sub/deep.txt"))
+
+    def test_should_crawl_unrelated_path_blocked(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertFalse(engine._should_crawl_path("/Desktop"))
+        self.assertFalse(engine._should_crawl_path("/Photos"))
+        self.assertFalse(engine._should_crawl_path("/Documents/other.txt"))
+        self.assertFalse(engine._should_crawl_path("/Documents/obsidian/other"))
+
+    def test_should_crawl_root_always_true(self):
+        engine = self._make_engine(sync_paths=["/Documents"])
+        self.assertTrue(engine._should_crawl_path("/"))
+
+    def test_should_crawl_multiple_sync_paths(self):
+        engine = self._make_engine(sync_paths=["/Documents", "/Desktop"])
+        self.assertTrue(engine._should_crawl_path("/Documents"))
+        self.assertTrue(engine._should_crawl_path("/Desktop"))
+        self.assertTrue(engine._should_crawl_path("/Documents/file.txt"))
+        self.assertFalse(engine._should_crawl_path("/Photos"))
+
+    # _is_writable_path tests
+
+    def test_writable_none_allows_all(self):
+        engine = self._make_engine(sync_paths=None)
+        self.assertTrue(engine._is_writable_path("/Documents"))
+        self.assertTrue(engine._is_writable_path("/Documents/file.txt"))
+
+    def test_writable_exact_match_allowed(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertTrue(engine._is_writable_path("/Documents/obsidian/wli5"))
+
+    def test_writable_descendant_allowed(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertTrue(engine._is_writable_path("/Documents/obsidian/wli5/notes.md"))
+
+    def test_writable_ancestor_blocked(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertFalse(engine._is_writable_path("/Documents"))
+        self.assertFalse(engine._is_writable_path("/Documents/obsidian"))
+
+    def test_writable_root_blocked(self):
+        engine = self._make_engine(sync_paths=["/Documents"])
+        self.assertFalse(engine._is_writable_path("/"))
+
+    def test_writable_unrelated_blocked(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertFalse(engine._is_writable_path("/Desktop"))
+        self.assertFalse(engine._is_writable_path("/Documents/other.txt"))
+
+    def test_writable_sibling_in_ancestor_blocked(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+        self.assertFalse(engine._is_writable_path("/Documents/datafile"))
+        self.assertFalse(engine._is_writable_path("/Documents/obsidian/other"))
+
+
+class SyncPathsCrawlTests(unittest.TestCase):
+    """Tests for _crawl_remote_snapshot filtering with sync_paths."""
+
+    def _make_child(self, name, folder=False, drivewsid=None):
+        child = Mock()
+        child.name = name
+        data = {"drivewsid": drivewsid or name}
+        if folder:
+            data["type"] = "FOLDER"
+        else:
+            data["type"] = "FILE"
+            data["size"] = 100
+            data["dateModified"] = "2025-01-01T00:00:00Z"
+        child.data = data
+        child.get_children = Mock(return_value=[])
+        return child
+
+    def _make_engine(self, sync_paths=None):
+        root = tempfile.mkdtemp(prefix="icloud-linux-test-")
+        mirror = LocalMirror(root)
+        state = SyncState(os.path.join(root, "state.sqlite3"))
+        api = Mock()
+        api.drive.root = Mock()
+        engine = ICloudSyncEngine(api, mirror, state, Mock(), sync_paths=sync_paths)
+        engine._start_background_threads = Mock()
+        self._root = root
+        return engine
+
+    def tearDown(self):
+        if hasattr(self, "_root"):
+            shutil.rmtree(self._root)
+
+    def test_crawl_filters_by_sync_paths(self):
+        engine = self._make_engine(sync_paths=["/Documents/obsidian/wli5"])
+
+        obsidian_wli5 = self._make_child("wli5", folder=True, drivewsid="wli5-id")
+        obsidian_other = self._make_child("other", folder=True, drivewsid="other-id")
+        obsidian = self._make_child("obsidian", folder=True, drivewsid="obsidian-id")
+        obsidian.get_children = Mock(return_value=[obsidian_wli5, obsidian_other])
+
+        docs = self._make_child("Documents", folder=True, drivewsid="docs-id")
+        docs.get_children = Mock(return_value=[obsidian])
+
+        desktop = self._make_child("Desktop", folder=True, drivewsid="desktop-id")
+
+        root = Mock()
+        root.get_children = Mock(return_value=[docs, desktop])
+        engine.api.drive.root = root
+
+        snapshot = engine._crawl_remote_snapshot()
+
+        ids = set(snapshot.keys())
+        self.assertIn("docs-id", ids)
+        self.assertIn("obsidian-id", ids)
+        self.assertIn("wli5-id", ids)
+        self.assertNotIn("desktop-id", ids)
+        self.assertNotIn("other-id", ids)
+
+    def test_crawl_no_sync_paths_crawls_everything(self):
+        engine = self._make_engine(sync_paths=None)
+
+        docs = self._make_child("Documents", folder=True, drivewsid="docs-id")
+        desktop = self._make_child("Desktop", folder=True, drivewsid="desktop-id")
+
+        root = Mock()
+        root.get_children = Mock(return_value=[docs, desktop])
+        engine.api.drive.root = root
+
+        snapshot = engine._crawl_remote_snapshot()
+
+        ids = set(snapshot.keys())
+        self.assertIn("docs-id", ids)
+        self.assertIn("desktop-id", ids)
+
+
+class SyncPathsReconcileTests(unittest.TestCase):
+    """Tests for _reconcile_persistent_cache with sync_paths."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="icloud-linux-test-")
+        self.mirror = LocalMirror(self.root)
+        self.state = SyncState(os.path.join(self.root, "state.sqlite3"))
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_reconcile_removes_clean_entries_outside_sync_paths(self):
+        self.state.upsert_entry(
+            {
+                "path": "/Documents/notes.txt",
+                "type": "file",
+                "parent_path": "/Documents",
+                "remote_drivewsid": "docs-notes-id",
+                "size": 10,
+                "mtime": 100,
+                "hydrated": False,
+                "dirty": False,
+                "tombstone": False,
+                "synced_path": "/Documents/notes.txt",
+            }
+        )
+        self.state.upsert_entry(
+            {
+                "path": "/Desktop/file.txt",
+                "type": "file",
+                "parent_path": "/Desktop",
+                "remote_drivewsid": "desktop-file-id",
+                "size": 20,
+                "mtime": 200,
+                "hydrated": False,
+                "dirty": False,
+                "tombstone": False,
+                "synced_path": "/Desktop/file.txt",
+            }
+        )
+        self.mirror.ensure_dir("/Documents")
+        self.mirror.ensure_dir("/Desktop")
+
+        api = Mock()
+        api.drive.root = Mock()
+        engine = ICloudSyncEngine(api, self.mirror, self.state, Mock(), sync_paths=["/Documents"])
+        engine._reconcile_persistent_cache()
+
+        self.assertIsNotNone(self.state.get_entry("/Documents/notes.txt"))
+        self.assertIsNone(self.state.get_entry("/Desktop/file.txt"))
+
+    def test_reconcile_keeps_dirty_entries_outside_sync_paths(self):
+        self.state.upsert_entry(
+            {
+                "path": "/Desktop/local-work.txt",
+                "type": "file",
+                "parent_path": "/Desktop",
+                "remote_drivewsid": None,
+                "size": 5,
+                "mtime": 300,
+                "hydrated": True,
+                "dirty": True,
+                "tombstone": False,
+                "synced_path": None,
+            }
+        )
+        self.mirror.ensure_dir("/Desktop")
+        self.mirror.create_file("/Desktop/local-work.txt")
+        self.mirror.write("/Desktop/local-work.txt", b"hello", 0)
+
+        api = Mock()
+        api.drive.root = Mock()
+        engine = ICloudSyncEngine(api, self.mirror, self.state, Mock(), sync_paths=["/Documents"])
+        engine._reconcile_persistent_cache()
+
+        self.assertIsNotNone(self.state.get_entry("/Desktop/local-work.txt"))
+
+
+class SyncPathsApplySnapshotTests(unittest.TestCase):
+    """Tests for _apply_remote_snapshot protection with sync_paths."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="icloud-linux-test-")
+        self.mirror = LocalMirror(self.root)
+        self.state = SyncState(os.path.join(self.root, "state.sqlite3"))
+        self.mirror.ensure_dir("/Desktop")
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_apply_snapshot_does_not_delete_entries_outside_sync_paths(self):
+        self.state.upsert_entry(
+            {
+                "path": "/Desktop/file.txt",
+                "type": "file",
+                "parent_path": "/Desktop",
+                "remote_drivewsid": "desktop-file-id",
+                "size": 10,
+                "mtime": 100,
+                "hydrated": False,
+                "dirty": False,
+                "tombstone": False,
+                "synced_path": "/Desktop/file.txt",
+            }
+        )
+
+        api = Mock()
+        api.drive.root = Mock()
+        engine = ICloudSyncEngine(api, self.mirror, self.state, Mock(), sync_paths=["/Documents"])
+
+        snapshot = {}
+        engine._apply_remote_snapshot(snapshot)
+
+        self.assertIsNotNone(self.state.get_entry("/Desktop/file.txt"))
+

@@ -32,6 +32,12 @@ warmup_workers: 1
 # Persistent cookie/session directory used after one-time 2FA bootstrap
 cookie_dir: "~/.config/icloud-linux/cookies"
 
+# Selectively sync only specific iCloud Drive directories (supports deep paths).
+# If omitted or empty, all directories are synced (default behavior).
+# sync_paths:
+#   - /Documents
+#   - /Documents/obsidian/wli5
+
 # FUSE options
 fuse_options:
   allow_other: false  # Set to true to allow other users to access the mount

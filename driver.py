@@ -674,6 +674,7 @@ class ICloudSyncEngine:
         upload_interval_seconds=30,
         remote_refresh_interval_seconds=300,
         warmup_workers=1,
+        sync_paths=None,
     ):
         self.api = api
         self.mirror = mirror
@@ -684,6 +685,16 @@ class ICloudSyncEngine:
         self.upload_interval_seconds = upload_interval_seconds
         self.remote_refresh_interval_seconds = remote_refresh_interval_seconds
         self.warmup_workers = max(1, int(warmup_workers))
+        if sync_paths:
+            self.sync_paths = set()
+            for p in sync_paths:
+                normalized = "/" + p.strip("/")
+                if normalized != "/":
+                    self.sync_paths.add(normalized)
+            if not self.sync_paths:
+                self.sync_paths = None
+        else:
+            self.sync_paths = None
         self.executor = ThreadPoolExecutor(max_workers=self.warmup_workers, thread_name_prefix="warmup")
         self.stop_event = threading.Event()
         self.path_locks = {}
@@ -707,6 +718,32 @@ class ICloudSyncEngine:
             self.logger.log(level, "sync %s %s", event, details)
             return
         self.logger.log(level, "sync %s", event)
+
+    def _should_crawl_path(self, path):
+        """Check if a path should be crawled and synced (includes ancestor paths for navigation)."""
+        if self.sync_paths is None:
+            return True
+        if path == "/":
+            return True
+        for sp in self.sync_paths:
+            if path == sp:
+                return True
+            if sp.startswith(path + "/"):
+                return True
+            if path.startswith(sp + "/"):
+                return True
+        return False
+
+    def _is_writable_path(self, path):
+        """Check if a path allows write operations (excludes ancestor directories)."""
+        if self.sync_paths is None:
+            return True
+        if path == "/":
+            return False
+        for sp in self.sync_paths:
+            if path == sp or path.startswith(sp + "/"):
+                return True
+        return False
 
     def start(self):
         if self.has_persistent_cache():
@@ -756,6 +793,28 @@ class ICloudSyncEngine:
 
     def _reconcile_persistent_cache(self):
         entries = self.state.list_entries()
+
+        # Safe cleanup: only remove clean entries outside sync_paths
+        if self.sync_paths is not None:
+            to_remove = []
+            for entry in entries:
+                if entry["tombstone"]:
+                    continue
+                if not self._should_crawl_path(entry["path"]):
+                    if entry.get("dirty"):
+                        self.logger.warning(
+                            "Dirty entry outside sync_paths kept for safety: %s. "
+                            "Either add it to sync_paths or sync it first.",
+                            entry["path"],
+                        )
+                    else:
+                        to_remove.append(entry)
+            for entry in to_remove:
+                self.logger.info("Removing clean entry outside sync_paths: %s", entry["path"])
+                self.mirror.remove_tree(entry["path"])
+                self.state.remove_subtree(entry["path"])
+            entries = [e for e in self.state.list_entries() if not e["tombstone"]]
+
         missing_files = 0
         recreated_dirs = 0
 
@@ -888,6 +947,8 @@ class ICloudSyncEngine:
 
             for child in children:
                 child_path = "/" + child.name if path == "/" else path.rstrip("/") + "/" + child.name
+                if not self._should_crawl_path(child_path):
+                    continue
                 meta = self._node_to_meta(child, child_path)
                 snapshot[meta["remote_drivewsid"]] = meta
                 if meta["type"] == "folder":
@@ -935,6 +996,8 @@ class ICloudSyncEngine:
         for entry in self.state.list_entries():
             remote_id = entry["remote_drivewsid"]
             if not remote_id or remote_id in remote_ids:
+                continue
+            if not self._should_crawl_path(entry["path"]):
                 continue
             if entry["dirty"]:
                 self.logger.warning("Remote deleted dirty path %s; keeping local copy for upload", entry["path"])
@@ -1502,6 +1565,7 @@ class ICloudFS(Fuse):
         upload_interval_seconds,
         remote_refresh_interval_seconds,
         warmup_workers,
+        sync_paths=None,
     ):
         self.mirror = LocalMirror(cache_dir)
         state_path = os.path.join(cache_dir, "state.sqlite3")
@@ -1516,6 +1580,7 @@ class ICloudFS(Fuse):
             upload_interval_seconds=upload_interval_seconds,
             remote_refresh_interval_seconds=remote_refresh_interval_seconds,
             warmup_workers=warmup_workers,
+            sync_paths=sync_paths,
         )
         self.sync_engine.start()
 
@@ -1523,6 +1588,10 @@ class ICloudFS(Fuse):
         now = int(time.time())
         entry = self.state.get_entry(path) if self.state else None
         attrs = Stat()
+
+        if path != "/" and self.sync_engine.sync_paths is not None:
+            if not self.sync_engine._should_crawl_path(path):
+                return -errno.ENOENT
 
         if path == "/":
             try:
@@ -1588,6 +1657,8 @@ class ICloudFS(Fuse):
         return 0
 
     def create(self, path, mode, flags=None):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         try:
             self.mirror.create_file(path)
             stats = self.mirror.stat_local(path)
@@ -1626,6 +1697,8 @@ class ICloudFS(Fuse):
             return -errno.EIO
 
     def write(self, path, buf, offset):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         entry = self.state.get_entry(path)
         if entry and not entry["hydrated"] and entry["remote_drivewsid"]:
             try:
@@ -1669,6 +1742,8 @@ class ICloudFS(Fuse):
         return 0
 
     def mkdir(self, path, mode):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         try:
             self.mirror.ensure_dir(path)
             stats = self.mirror.stat_local(path)
@@ -1693,6 +1768,8 @@ class ICloudFS(Fuse):
             return -errno.EIO
 
     def rmdir(self, path):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         entry = self.state.get_entry(path)
         if not entry:
             return -errno.ENOENT
@@ -1713,6 +1790,8 @@ class ICloudFS(Fuse):
             return -errno.EIO
 
     def unlink(self, path):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         entry = self.state.get_entry(path)
         if not entry:
             return -errno.ENOENT
@@ -1734,6 +1813,10 @@ class ICloudFS(Fuse):
             return -errno.EIO
 
     def rename(self, oldpath, newpath):
+        if not self.sync_engine._is_writable_path(oldpath):
+            return -errno.EACCES
+        if not self.sync_engine._is_writable_path(newpath):
+            return -errno.EACCES
         entry = self.state.get_entry(oldpath)
         if not entry:
             return -errno.ENOENT
@@ -1757,6 +1840,8 @@ class ICloudFS(Fuse):
             return -errno.EIO
 
     def truncate(self, path, length):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         entry = self.state.get_entry(path)
         if entry and not entry["hydrated"] and entry["remote_drivewsid"]:
             try:
@@ -1799,6 +1884,8 @@ class ICloudFS(Fuse):
         return self.create(path, mode)
 
     def utime(self, path, times):
+        if not self.sync_engine._is_writable_path(path):
+            return -errno.EACCES
         try:
             if not self.mirror.exists(path):
                 return -errno.ENOENT
@@ -1894,6 +1981,9 @@ iCloud Linux: Mount iCloud Drive as a FUSE filesystem
     remote_refresh_interval_seconds = int(config.get("remote_refresh_interval_seconds", 300))
     warmup_workers = int(config.get("warmup_workers", 1))
     china_mainland = bool(config.get("china_mainland", False))
+    sync_paths = config.get("sync_paths") or []
+    if isinstance(sync_paths, str):
+        sync_paths = [sync_paths]
 
     fs.init_icloud(username, password, cache_dir, cookie_dir, china_mainland=china_mainland)
     fs.init_local_cache(
@@ -1903,6 +1993,7 @@ iCloud Linux: Mount iCloud Drive as a FUSE filesystem
         upload_interval_seconds,
         remote_refresh_interval_seconds,
         warmup_workers,
+        sync_paths,
     )
 
     atexit.register(fs.shutdown)
