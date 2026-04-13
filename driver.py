@@ -1366,20 +1366,30 @@ class ICloudSyncEngine:
         old_name = os.path.basename(synced_path)
         new_name = os.path.basename(entry["path"])
 
+        if old_parent == new_parent and old_name == new_name:
+            return
+
         self._log_sync("move-start", path=synced_path, target_path=entry["path"])
-        node = self._node_from_entry(entry)
-        if old_parent != new_parent:
-            destination = self._remote_node_for_path(new_parent)
-            if destination is None:
-                raise RuntimeError(f"Remote parent not available for {new_parent}")
-            self.api.drive.move_nodes_to_node([node], destination)
-            node = self._refresh_node_by_id(
-                entry["remote_drivewsid"],
-                entry.get("remote_shareid"),
+        try:
+            node = self._node_from_entry(entry)
+            if old_parent != new_parent:
+                destination = self._remote_node_for_path(new_parent)
+                if destination is None:
+                    raise RuntimeError(f"Remote parent not available for {new_parent}")
+                self.api.drive.move_items(
+                    node.data["drivewsid"],
+                    node.data["etag"],
+                    destination.data["drivewsid"],
+                )
+                node = self._refresh_node_by_id(entry["remote_drivewsid"])
+            if old_name != new_name:
+                node.rename(new_name)
+            self._log_sync("move-complete", path=synced_path, target_path=entry["path"])
+        except Exception as exc:
+            self.logger.warning(
+                "Remote move failed for %s -> %s: %s; falling back to delete+upload",
+                synced_path, entry["path"], exc,
             )
-        if old_name != new_name:
-            node.rename(new_name)
-        self._log_sync("move-complete", path=synced_path, target_path=entry["path"])
 
     def _ensure_remote_parent(self, path):
         parent_path = os.path.dirname(path) or "/"
@@ -1415,8 +1425,8 @@ class ICloudSyncEngine:
             return None
         return self._node_from_entry(entry)
 
-    def _refresh_node_by_id(self, remote_drivewsid, remote_shareid=None):
-        data = self.api.drive.get_node_data(remote_drivewsid, remote_shareid)
+    def _refresh_node_by_id(self, remote_drivewsid):
+        data = self.api.drive.get_node_data(remote_drivewsid)
         return DriveNode(self.api.drive, data)
 
     def _node_from_entry(self, entry):
