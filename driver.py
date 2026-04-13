@@ -975,37 +975,46 @@ class ICloudSyncEngine:
     def _apply_remote_snapshot(self, snapshot):
         remote_ids = set(snapshot.keys())
 
-        for meta in snapshot.values():
-            existing = self.state.get_entry_by_remote_id(meta["remote_drivewsid"])
-            if existing and existing["dirty"] and self._entry_conflicts(existing, meta):
-                self._resolve_conflict(existing)
-                existing = None
+        with self.state.lock:
+            try:
+                for meta in snapshot.values():
+                    existing = self.state.get_entry_by_remote_id(meta["remote_drivewsid"])
+                    if existing and existing["dirty"] and self._entry_conflicts(existing, meta):
+                        self._resolve_conflict(existing)
+                        existing = None
 
-            if existing is None:
-                path_entry = self.state.get_entry(meta["path"])
-                if path_entry and path_entry["dirty"]:
-                    self._resolve_conflict(path_entry)
-                self._materialize_remote_entry(meta)
-                continue
+                    if existing is None:
+                        path_entry = self.state.get_entry(meta["path"])
+                        if path_entry and path_entry["dirty"]:
+                            self._resolve_conflict(path_entry)
+                            path_entry = None
+                        if path_entry:
+                            self._refresh_clean_entry(path_entry, meta)
+                        else:
+                            self._materialize_remote_entry(meta)
+                        continue
 
-            if existing["dirty"]:
-                continue
+                    if existing["dirty"]:
+                        continue
 
-            self._refresh_clean_entry(existing, meta)
+                    self._refresh_clean_entry(existing, meta)
 
-        for entry in self.state.list_entries():
-            remote_id = entry["remote_drivewsid"]
-            if not remote_id or remote_id in remote_ids:
-                continue
-            if not self._should_crawl_path(entry["path"]):
-                continue
-            if entry["dirty"]:
-                self.logger.warning("Remote deleted dirty path %s; keeping local copy for upload", entry["path"])
-                self.state.clear_remote_identity(entry["path"])
-                continue
-            self.logger.info("Removing clean path deleted remotely: %s", entry["path"])
-            self.mirror.remove_tree(entry["path"])
-            self.state.remove_subtree(entry["path"])
+                for entry in self.state.list_entries():
+                    remote_id = entry["remote_drivewsid"]
+                    if not remote_id or remote_id in remote_ids:
+                        continue
+                    if not self._should_crawl_path(entry["path"]):
+                        continue
+                    if entry["dirty"]:
+                        self.logger.warning("Remote deleted dirty path %s; keeping local copy for upload", entry["path"])
+                        self.state.clear_remote_identity(entry["path"])
+                        continue
+                    self.logger.info("Removing clean path deleted remotely: %s", entry["path"])
+                    self.mirror.remove_tree(entry["path"])
+                    self.state.remove_subtree(entry["path"])
+            except sqlite3.IntegrityError:
+                self.state.conn.rollback()
+                self.logger.warning("Refresh snapshot rolled back due to concurrent write conflict; will retry next cycle")
 
     def _materialize_remote_entry(self, meta):
         local_path = meta["path"]
