@@ -13,6 +13,38 @@ MOUNT_DIR_DEFAULT="$HOME/iCloud"
 
 need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "Missing required command: $1"; exit 1; }; }
 
+is_system_unit() {
+  # A system-level unit is considered present if an /etc/systemd/system/icloud.service file exists
+  [[ -f /etc/systemd/system/icloud.service ]]
+}
+
+# systemctl for mutating operations (start/stop/enable/disable/daemon-reload)
+systemctl_mut() {
+  if is_system_unit; then
+    sudo systemctl "$@"
+  else
+    systemctl --user "$@"
+  fi
+}
+
+# systemctl for read-only operations (status/is-active)
+systemctl_read() {
+  if is_system_unit; then
+    systemctl "$@"
+  else
+    systemctl --user "$@"
+  fi
+}
+
+# journalctl follow for the correct mode
+journal_follow() {
+  if is_system_unit; then
+    journalctl -q -u icloud.service -f "$@"
+  else
+    journalctl --user -q -u icloud.service -f "$@"
+  fi
+}
+
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$STATE_DIR" "$CACHE_DIR" "$SERVICE_DIR"
 }
@@ -160,22 +192,22 @@ cmd_auth() {
   "$REPO_DIR/.venv/bin/python" "$REPO_DIR/auth.py" "$CONFIG_FILE"
 }
 
-cmd_start() { cleanup_mountpoint "${1:-}"; systemctl --user start icloud.service; systemctl --user --no-pager status icloud.service; }
-cmd_stop() { systemctl --user stop icloud.service >/dev/null 2>&1 || true; cleanup_mountpoint "${1:-}"; systemctl --user --no-pager status icloud.service || true; }
-cmd_restart() { systemctl --user stop icloud.service >/dev/null 2>&1 || true; cleanup_mountpoint "${1:-}"; systemctl --user start icloud.service; systemctl --user --no-pager status icloud.service; }
-cmd_status() { systemctl --user --no-pager status icloud.service; }
-cmd_logs() { journalctl --user -u icloud.service -f; }
+cmd_start() { cleanup_mountpoint "${1:-}"; systemctl_mut start icloud.service; systemctl_read --no-pager status icloud.service; }
+cmd_stop() { systemctl_mut stop icloud.service >/dev/null 2>&1 || true; cleanup_mountpoint "${1:-}"; systemctl_read --no-pager status icloud.service || true; }
+cmd_restart() { systemctl_mut stop icloud.service >/dev/null 2>&1 || true; cleanup_mountpoint "${1:-}"; systemctl_mut start icloud.service; systemctl_read --no-pager status icloud.service; }
+cmd_status() { systemctl_read --no-pager status icloud.service; }
+cmd_logs() { journal_follow; }
 cmd_clear_cache() {
   local was_active=0
-  systemctl --user is-active --quiet icloud.service && was_active=1 || true
-  systemctl --user stop icloud.service >/dev/null 2>&1 || true
+  systemctl_read is-active --quiet icloud.service && was_active=1 || true
+  systemctl_mut stop icloud.service >/dev/null 2>&1 || true
   rm -rf "$CACHE_DIR"
   mkdir -p "$CACHE_DIR"
   echo "Cleared persistent cache under $CACHE_DIR"
   if [[ "$was_active" -eq 1 ]]; then
     echo "Restarting service to rebuild cache..."
-    systemctl --user start icloud.service
-    systemctl --user --no-pager status icloud.service
+    systemctl_mut start icloud.service
+    systemctl_read --no-pager status icloud.service
   else
     echo "Service is stopped. Start it with './icloudctl start' to rebuild cache."
   fi
@@ -183,11 +215,11 @@ cmd_clear_cache() {
 
 cmd_uninstall() {
   local purge="${1:-}"
-  systemctl --user stop icloud.service >/dev/null 2>&1 || true
-  systemctl --user disable icloud.service >/dev/null 2>&1 || true
+  systemctl_mut stop icloud.service >/dev/null 2>&1 || true
+  systemctl_mut disable icloud.service >/dev/null 2>&1 || true
   rm -f "$SERVICE_FILE"
-  systemctl --user daemon-reload
-  systemctl --user reset-failed >/dev/null 2>&1 || true
+  systemctl_mut daemon-reload
+  systemctl_mut reset-failed >/dev/null 2>&1 || true
 
   if [[ "$purge" == "--purge" ]]; then
     rm -f "$CONFIG_FILE" "$ENV_FILE"
@@ -216,7 +248,7 @@ cmd_doctor() {
   else
     echo "MISSING: $ENV_FILE"
   fi
-  systemctl --user --no-pager status icloud.service >/dev/null 2>&1 && echo "OK: service exists" || echo "WARN: service not initialized"
+  systemctl_read --no-pager status icloud.service >/dev/null 2>&1 && echo "OK: service exists" || echo "WARN: service not initialized"
 }
 
 cmd_quickstart() {
