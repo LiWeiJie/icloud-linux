@@ -265,12 +265,21 @@ cmd_quickstart() {
   cmd_start
 }
 
+cmd_install_bin() {
+  local bin_dir="${1:-$HOME/.local/bin}"
+  mkdir -p "$bin_dir"
+  ln -sf "$REPO_DIR/icloudctl" "$bin_dir/icloud-linux-ctl"
+  chmod +x "$REPO_DIR/icloudctl"
+  echo "Installed: $bin_dir/icloud-linux-ctl -> $REPO_DIR/icloudctl"
+}
+
 usage() {
   cat <<EOF
 Usage: ./icloudctl <command> [args]
 
 Commands:
   quickstart [mount_dir]   One-command guided setup
+  install-bin [bin_dir]    Install icloud-linux-ctl symlink (default: ~/.local/bin)
   init [mount_dir]         Initialize venv/config/service files
   configure [email]        Write config.yaml with credentials
   auth                     Run interactive 2FA bootstrap
@@ -288,6 +297,7 @@ main() {
   shift || true
   case "$cmd" in
     quickstart) cmd_quickstart "$@" ;;
+    install-bin) cmd_install_bin "$@" ;;
     init) cmd_init "$@" ;;
     configure) cmd_configure "$@" ;;
     auth) cmd_auth ;;

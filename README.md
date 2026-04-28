@@ -95,6 +95,13 @@ If you prefer to do setup one step at a time:
 ./icloudctl start
 ```
 
+Optional: install a stable command name on your PATH:
+
+```bash
+./icloudctl install-bin
+# creates ~/.local/bin/icloud-linux-ctl -> ./icloudctl
+```
+
 ## Why Authentication Is Split Into Two Steps
 
 Systemd user services are non-interactive. They cannot pause and wait for a 2FA code.
@@ -122,6 +129,7 @@ If Apple expires your session, run:
 ./icloudctl doctor
 ./icloudctl clear-cache
 ./icloudctl uninstall
+./icloudctl install-bin
 ```
 
 What they do:
@@ -134,6 +142,7 @@ What they do:
 - `doctor`: checks common setup issues
 - `clear-cache`: deletes the local mirror and sync database, then rebuilds them on next start
 - `uninstall`: removes the generated user service
+- `install-bin`: installs `~/.local/bin/icloud-linux-ctl` as a symlink to this repo's `icloudctl`
 
 ## What Happens After You Start It
 
